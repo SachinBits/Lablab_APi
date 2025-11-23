@@ -44,7 +44,7 @@ app.post('/api/sales/generate-report', async (req, res) => {
         // Build query with date filters
         let supabaseQuery = supabase
             .from('sales_details')
-            .select('*');
+            .select('*, invoice_details(amount)'); // Join invoice_details to get amount
 
         // Apply date filters if provided
         if (startDate) {
@@ -69,17 +69,35 @@ app.post('/api/sales/generate-report', async (req, res) => {
         const deliveredOrders = salesData.filter(s => s.delivered === true).length;
         const pendingOrders = totalOrders - deliveredOrders;
         const totalQuantity = salesData.reduce((sum, s) => sum + (s.quantity || 0), 0);
-        const deliveryRate = ((deliveredOrders / totalOrders) * 100).toFixed(1);
+        const deliveryRate = totalOrders > 0 ? ((deliveredOrders / totalOrders) * 100).toFixed(1) : 0;
+
+        // Calculate Revenue
+        let totalRevenue = 0;
+        salesData.forEach(sale => {
+            if (sale.invoice_details && sale.invoice_details.length > 0) {
+                // Assuming one invoice per sale for now, or sum them up
+                sale.invoice_details.forEach(inv => {
+                    totalRevenue += inv.amount || 0;
+                });
+            }
+        });
 
         // Sales by product
         const productSales = {};
         salesData.forEach(sale => {
             if (sale.product) {
                 if (!productSales[sale.product]) {
-                    productSales[sale.product] = { quantity: 0, orders: 0 };
+                    productSales[sale.product] = { quantity: 0, orders: 0, revenue: 0 };
                 }
                 productSales[sale.product].quantity += sale.quantity || 0;
                 productSales[sale.product].orders += 1;
+
+                // Add revenue for this product
+                if (sale.invoice_details && sale.invoice_details.length > 0) {
+                    sale.invoice_details.forEach(inv => {
+                        productSales[sale.product].revenue += inv.amount || 0;
+                    });
+                }
             }
         });
 
@@ -87,7 +105,8 @@ app.post('/api/sales/generate-report', async (req, res) => {
             .map(([name, data]) => ({
                 name,
                 value: data.quantity,
-                orders: data.orders
+                orders: data.orders,
+                revenue: data.revenue
             }))
             .sort((a, b) => b.value - a.value);
 
@@ -95,7 +114,7 @@ app.post('/api/sales/generate-report', async (req, res) => {
         const totalProductQty = productChartData.reduce((sum, p) => sum + p.value, 0);
         const productPieData = productChartData.map(p => ({
             ...p,
-            value: Math.round((p.value / totalProductQty) * 100)
+            value: totalProductQty > 0 ? Math.round((p.value / totalProductQty) * 100) : 0
         }));
 
         // Sales by customer
@@ -103,10 +122,16 @@ app.post('/api/sales/generate-report', async (req, res) => {
         salesData.forEach(sale => {
             if (sale.customer) {
                 if (!customerSales[sale.customer]) {
-                    customerSales[sale.customer] = { quantity: 0, orders: 0 };
+                    customerSales[sale.customer] = { quantity: 0, orders: 0, revenue: 0 };
                 }
                 customerSales[sale.customer].quantity += sale.quantity || 0;
                 customerSales[sale.customer].orders += 1;
+                // Add revenue for this customer
+                if (sale.invoice_details && sale.invoice_details.length > 0) {
+                    sale.invoice_details.forEach(inv => {
+                        customerSales[sale.customer].revenue += inv.amount || 0;
+                    });
+                }
             }
         });
 
@@ -114,15 +139,16 @@ app.post('/api/sales/generate-report', async (req, res) => {
             .map(([name, data]) => ({
                 name,
                 quantity: data.quantity,
-                orders: data.orders
+                orders: data.orders,
+                revenue: data.revenue
             }))
             .sort((a, b) => b.quantity - a.quantity)
             .slice(0, 10); // Top 10 customers
 
         // Delivery status breakdown
         const deliveryStatusData = [
-            { name: 'Delivered', value: deliveredOrders, percentage: Math.round((deliveredOrders / totalOrders) * 100) },
-            { name: 'Pending', value: pendingOrders, percentage: Math.round((pendingOrders / totalOrders) * 100) }
+            { name: 'Delivered', value: deliveredOrders, percentage: totalOrders > 0 ? Math.round((deliveredOrders / totalOrders) * 100) : 0 },
+            { name: 'Pending', value: pendingOrders, percentage: totalOrders > 0 ? Math.round((pendingOrders / totalOrders) * 100) : 0 }
         ];
 
         // Monthly trend (if we have date data)
@@ -138,12 +164,19 @@ app.post('/api/sales/generate-report', async (req, res) => {
                         month: monthName,
                         orders: 0,
                         quantity: 0,
-                        delivered: 0
+                        delivered: 0,
+                        revenue: 0
                     };
                 }
                 monthlyData[monthKey].orders += 1;
                 monthlyData[monthKey].quantity += sale.quantity || 0;
                 if (sale.delivered) monthlyData[monthKey].delivered += 1;
+
+                if (sale.invoice_details && sale.invoice_details.length > 0) {
+                    sale.invoice_details.forEach(inv => {
+                        monthlyData[monthKey].revenue += inv.amount || 0;
+                    });
+                }
             }
         });
 
@@ -172,7 +205,8 @@ app.post('/api/sales/generate-report', async (req, res) => {
                 topProduct,
                 uniqueProducts: Object.keys(productSales).length,
                 uniqueCustomers: Object.keys(customerSales).length,
-                averageOrderSize: parseFloat((totalQuantity / totalOrders).toFixed(2))
+                averageOrderSize: totalOrders > 0 ? parseFloat((totalQuantity / totalOrders).toFixed(2)) : 0,
+                totalRevenue: totalRevenue // Added Revenue
             },
 
             // Raw data for charts - frontend decides visualization
@@ -187,7 +221,8 @@ app.post('/api/sales/generate-report', async (req, res) => {
                 topProducts: productChartData.slice(0, 10).map(p => ({
                     name: p.name,
                     quantity: p.value,
-                    orders: p.orders
+                    orders: p.orders,
+                    revenue: p.revenue
                 })),
 
                 // All products with percentages
@@ -200,14 +235,16 @@ app.post('/api/sales/generate-report', async (req, res) => {
                 productSales: Object.entries(productSales).map(([name, data]) => ({
                     product: name,
                     quantity: data.quantity,
-                    orders: data.orders
+                    orders: data.orders,
+                    revenue: data.revenue
                 })),
 
                 // Customer sales breakdown
                 customerSales: Object.entries(customerSales).map(([name, data]) => ({
                     customer: name,
                     quantity: data.quantity,
-                    orders: data.orders
+                    orders: data.orders,
+                    revenue: data.revenue
                 })).sort((a, b) => b.quantity - a.quantity)
             }
         };
@@ -341,6 +378,83 @@ app.get('/api/sales/delivery-status', async (req, res) => {
             }
         });
     } catch (error) {
+        res.status(500).json({
+            success: false,
+            error: error.message
+        });
+    }
+});
+
+// ============================================================
+// FULFILLMENT & REVENUE ENDPOINTS
+// ============================================================
+
+// Get pending orders (Invoice not generated)
+app.get('/api/fulfillment/pending', async (req, res) => {
+    try {
+        const { data, error } = await supabase
+            .from('sales_details')
+            .select('*')
+            .eq('INVOICE_GENERATED', false) // Note: Case sensitive column name from user request
+            .order('requested_date', { ascending: true });
+
+        if (error) throw error;
+
+        res.json({
+            success: true,
+            count: data.length,
+            data: data
+        });
+    } catch (error) {
+        console.error('Error fetching pending orders:', error);
+        res.status(500).json({
+            success: false,
+            error: error.message
+        });
+    }
+});
+
+// Process fulfillment (Generate Invoice)
+app.post('/api/fulfillment/process', async (req, res) => {
+    try {
+        const { salesId, amount } = req.body;
+
+        if (!salesId || amount === undefined) {
+            return res.status(400).json({
+                success: false,
+                error: 'Missing required fields: salesId, amount'
+            });
+        }
+
+        // 1. Update sales_details to mark invoice as generated
+        const { error: updateError } = await supabase
+            .from('sales_details')
+            .update({ "INVOICE_GENERATED": true })
+            .eq('id', salesId);
+
+        if (updateError) throw updateError;
+
+        // 2. Insert into invoice_details
+        const { data: invoiceData, error: insertError } = await supabase
+            .from('invoice_details')
+            .insert([{
+                sales_id: salesId,
+                amount: parseFloat(amount),
+                payment_status: false // Default to unpaid
+            }])
+            .select();
+
+        if (insertError) throw insertError;
+
+        // TODO: In a real app, you might trigger an SMS/Email here using the mobile_number
+
+        res.json({
+            success: true,
+            message: 'Invoice generated successfully',
+            data: invoiceData[0]
+        });
+    } catch (error) {
+        console.error('Error processing fulfillment:', error);
         res.status(500).json({
             success: false,
             error: error.message
@@ -643,10 +757,6 @@ app.post('/api/webhook/agent-report', async (req, res) => {
         });
     }
 });
-
-// ============================================================
-// END NEW ENDPOINTS
-// ============================================================
 
 // OpenAPI specification
 app.get('/api/openapi.json', (req, res) => {
