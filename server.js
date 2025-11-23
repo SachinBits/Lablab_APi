@@ -355,13 +355,13 @@ app.get('/api/sales/delivery-status', async (req, res) => {
 // Create new order
 app.post('/api/orders/create', async (req, res) => {
     try {
-        const { customer, product, quantity, requestedDate, tentativeDeliveryDate } = req.body;
+        const { customer, product, quantity, requestedDate, tentativeDeliveryDate, mobileNumber } = req.body;
 
         // Validation
         if (!customer || !product || !quantity) {
             return res.status(400).json({
                 success: false,
-                error: 'Missing required fields: customer, product, quantity'
+                error: 'Missing required fields: customer, product, quantity, number'
             });
         }
 
@@ -374,7 +374,8 @@ app.post('/api/orders/create', async (req, res) => {
                 quantity: parseInt(quantity),
                 requested_date: requestedDate || new Date().toISOString().split('T')[0],
                 tentative_delivery_date: tentativeDeliveryDate || null,
-                delivered: false  // Default to false for new orders
+                delivered: false,  // Default to false for new orders,
+                mobile_number: mobileNumber
             }])
             .select();
 
